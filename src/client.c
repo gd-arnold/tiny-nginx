@@ -23,6 +23,7 @@
  */
 
 #include <stdlib.h>
+#include <time.h>
 
 #include "client.h"
 #include "dbg.h"
@@ -37,6 +38,8 @@ HTTPClient* http_client_init(int fd, ClientState state) {
 
     client->state = state;
 
+    client->last_activity = time(NULL);
+
     memset(client->request, 0, sizeof(client->request));
     client->request_len = 0;
 
@@ -50,6 +53,9 @@ HTTPClient* http_client_init(int fd, ClientState state) {
     client->file_offset = 0;
     client->file_size = 0;
     client->file_mime_type = NULL;
+
+    client->prev = NULL;
+    client->next = NULL;
 
     return client;
 error:

@@ -26,6 +26,7 @@
 
 #include <stdbool.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "event.h"
 
@@ -47,6 +48,8 @@ typedef struct HTTPClient {
 
     ClientState state;
 
+    time_t last_activity;
+
     char request[MAX_CLIENT_REQUEST_BUFFER];
     size_t request_len;
     
@@ -60,6 +63,9 @@ typedef struct HTTPClient {
     off_t file_offset;
     size_t file_size;
     const char* file_mime_type;
+
+    struct HTTPClient* prev;
+    struct HTTPClient* next;
 } HTTPClient;
 
 HTTPClient* http_client_init(int fd, ClientState state);

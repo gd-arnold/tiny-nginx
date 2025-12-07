@@ -80,7 +80,7 @@ error:
     exit(EXIT_FAILURE);
 }
 
-int es_wait(EventSystem* es) {
-    return epoll_wait(es->epoll_fd, es->events, MAX_EVENTS, -1);
+int es_wait(EventSystem* es, int timeout_ms) {
+    return epoll_wait(es->epoll_fd, es->events, MAX_EVENTS, timeout_ms);
 }
 

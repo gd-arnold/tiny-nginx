@@ -46,4 +46,4 @@ void es_add(EventSystem* es, EventBase* data, uint32_t events);
 void es_mod(EventSystem* es, EventBase* data, uint32_t events);
 void es_del(EventSystem* es, int fd);
 
-int es_wait(EventSystem* es);
+int es_wait(EventSystem* es, int timeout_ms);

@@ -34,6 +34,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <stdbool.h>
+#include <time.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <stdint.h>
@@ -61,6 +62,9 @@ static void send_headers(EventSystem* es, HTTPClient* client);
 static void send_file(EventSystem* es, HTTPClient* client);
 
 static void close_client(EventSystem* es, HTTPClient* client);
+static void sweep_idle_clients(EventSystem* es, time_t now);
+static void attach_client(HTTPClient* client);
+static void detach_client(HTTPClient* client);
 
 static void parse_http_request(HTTPClient* client);
 static void set_http_error_headers(HTTPClient* client, const char* type);
@@ -70,6 +74,11 @@ static void decode_url(const char* src, char* dst, size_t dst_size);
 static const char* get_mime_type(const char* path);
 
 static void set_up_signal_event(EventBase* e);
+
+#define CLIENT_IDLE_TIMEOUT_SEC 15
+#define EVENT_LOOP_TIMEOUT_MS 1000
+
+static HTTPClient* clients_head = NULL;
 
 void run_worker_process(TCPServer* server) {
     bool running = true;
@@ -82,8 +91,15 @@ void run_worker_process(TCPServer* server) {
     es_add(es, &signal, EPOLLIN);
 
     while (running) {
-        int nready = es_wait(es);
+        int nready = es_wait(es, EVENT_LOOP_TIMEOUT_MS);
         check(nready != -1, "Failed receiving epoll events");
+
+        time_t now = time(NULL);
+
+        if (nready == 0) {
+            sweep_idle_clients(es, now);
+            continue;
+        }
 
         for (size_t i = 0; i < (size_t)nready; i++) {
             EventBase* event_data = (EventBase*) es->events[i].data.ptr;
@@ -106,6 +122,8 @@ void run_worker_process(TCPServer* server) {
                     break;
             }
        }
+
+        sweep_idle_clients(es, now);
     }
 
     close(signal.fd);
@@ -135,6 +153,7 @@ static void accept_client(EventSystem* es, TCPServer* server) {
     check(or != -1, "Worker (PID: #%d) failed setting TCP_NODELAY on client #%d", getpid(), fd);
 
     HTTPClient* client = http_client_init(fd, CLIENT_RECEIVING_REQUEST);
+    attach_client(client);
     es_add(es, (EventBase*) client, EPOLLIN);
 
     return;
@@ -182,6 +201,7 @@ static void receive_request(EventSystem* es, HTTPClient* client) {
         return close_client(es, client);
 
     client->request_len += bytes_received;
+    client->last_activity = time(NULL);
 
     if (client->request_len >= MAX_CLIENT_REQUEST_BUFFER - 1)
         return set_http_error_headers(client, "413 Content Too Large");
@@ -210,6 +230,8 @@ static void send_headers(EventSystem* es, HTTPClient* client) {
     }
 
     client->headers_sent += bytes_sent;
+    if (bytes_sent > 0)
+        client->last_activity = time(NULL);
 
     if (client->headers_sent == client->headers_len) {
         // headers done sending, now send file
@@ -235,7 +257,9 @@ static void send_file(EventSystem* es, HTTPClient* client) {
         return send_to_client(es, client);
     }
 
-    
+    if (n > 0)
+        client->last_activity = time(NULL);
+
     if ((size_t)client->file_offset == client->file_size) {
         client->state = CLIENT_CLOSING;
         send_to_client(es, client);
@@ -248,7 +272,47 @@ static void close_client(EventSystem* es, HTTPClient* client) {
 
     es_del(es, client->event.fd);
     close(client->event.fd);
+    detach_client(client);
     free(client);
+}
+
+static void attach_client(HTTPClient* client) {
+    client->next = clients_head;
+    client->prev = NULL;
+
+    if (clients_head)
+        clients_head->prev = client;
+
+    clients_head = client;
+}
+
+static void detach_client(HTTPClient* client) {
+    if (client->prev)
+        client->prev->next = client->next;
+
+    if (client->next)
+        client->next->prev = client->prev;
+
+    if (clients_head == client)
+        clients_head = client->next;
+
+    client->next = NULL;
+    client->prev = NULL;
+}
+
+static void sweep_idle_clients(EventSystem* es, time_t now) {
+    HTTPClient* curr = clients_head;
+
+    while (curr != NULL) {
+        HTTPClient* next = curr->next;
+
+        if (curr->state == CLIENT_RECEIVING_REQUEST &&
+                now - curr->last_activity >= CLIENT_IDLE_TIMEOUT_SEC) {
+            close_client(es, curr);
+        }
+
+        curr = next;
+    }
 }
 
 static void parse_http_request(HTTPClient* client) {
